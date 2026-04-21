@@ -1,5 +1,7 @@
 import {
+  Suspense,
   useEffect,
+  lazy,
   useMemo,
   useRef,
   useState,
@@ -8,19 +10,8 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { createClient } from "@supabase/supabase-js";
-import { EditorContent, useEditor } from "@tiptap/react";
-import StarterKit from "@tiptap/starter-kit";
-import Underline from "@tiptap/extension-underline";
-import Link from "@tiptap/extension-link";
-import { TextStyle } from "@tiptap/extension-text-style";
-import Color from "@tiptap/extension-color";
-import TextAlign from "@tiptap/extension-text-align";
 import {
-  AlignCenter,
-  AlignLeft,
-  AlignRight,
   ArrowUpDown,
-  Bold,
   CalendarDays,
   Check,
   ChevronDown,
@@ -29,9 +20,6 @@ import {
   Cloud,
   CloudOff,
   FileText,
-  Italic,
-  List,
-  ListOrdered,
   Paperclip,
   PanelLeftOpen,
   Plus,
@@ -39,14 +27,21 @@ import {
   Square,
   Trash2,
   TriangleAlert,
-  Underline as UnderlineIcon,
   X,
 } from "lucide-react";
 
 type TaskStatus = "offen" | "inBearbeitung" | "abgeschlossen";
 type FilterMode = "aktiv" | "offen" | "inBearbeitung" | "abgeschlossen" | "alle";
 type DateFilterMode = "alle" | "range" | "month" | "until";
-type SortMode = "erfasst" | "datum" | "alphabet" | "kategorie";
+type SortMode =
+  | "erfasstNeueste"
+  | "erfasstAelteste"
+  | "datumNeueste"
+  | "datumAelteste"
+  | "alphabetAZ"
+  | "alphabetZA"
+  | "kategorieAZ"
+  | "kategorieZA";
 type ViewMode = "kompakt" | "erweitert";
 type SyncStatus = "idle" | "loading" | "ok" | "error";
 
@@ -55,6 +50,8 @@ type LoadOptions = { silent?: boolean };
 type ViewPrefs = {
   webDefault: ViewMode;
   mobileDefault: ViewMode;
+  webSort: SortMode;
+  mobileSort: SortMode;
 };
 
 type CategoryItem = {
@@ -99,21 +96,12 @@ type EmojiPickerProps = {
   buttonClassName?: string;
 };
 
-type RichTextEditorProps = {
-  value: string;
-  onChange: (html: string) => void;
-  placeholder: string;
-  dragOver: boolean;
-  setDragOver: (value: boolean) => void;
-  onDropFiles: (files: FileList | File[]) => Promise<void>;
-  onPaperclipClick: () => void;
-  minHeightClassName?: string;
-};
-
 const STORAGE_KEY = "pendenzen-app-v16";
 const SYNC_KEY = "pendenzen-sync-id";
 const CATEGORY_KEY = "pendenzen-categories-v3";
 const VIEW_PREFS_KEY = "pendenzen-view-prefs-v1";
+
+const RichTextEditor = lazy(() => import("./components/RichTextEditor"));
 
 const DEFAULT_CATEGORIES: CategoryItem[] = [
   { name: "Allgemein", emoji: "" },
@@ -126,6 +114,8 @@ const DEFAULT_CATEGORIES: CategoryItem[] = [
 const DEFAULT_VIEW_PREFS: ViewPrefs = {
   webDefault: "kompakt",
   mobileDefault: "kompakt",
+  webSort: "erfasstNeueste",
+  mobileSort: "erfasstNeueste",
 };
 
 const EMOJI_OPTIONS = [
@@ -160,15 +150,6 @@ const EMOJI_OPTIONS = [
   "🎵",
   "📷",
   "🌿",
-];
-
-const COLOR_OPTIONS = [
-  "#111827",
-  "#dc2626",
-  "#2563eb",
-  "#059669",
-  "#7c3aed",
-  "#ea580c",
 ];
 
 const MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024;
@@ -268,23 +249,37 @@ function normalizeTasks(tasks: Partial<Task>[] | null | undefined): Task[] {
 }
 
 function compareTasks(a: Task, b: Task, sortMode: SortMode): number {
-  if (sortMode === "erfasst") {
-    if (a.isImportant !== b.isImportant) return a.isImportant ? -1 : 1;
+  if (sortMode === "erfasstNeueste") {
+    return b.createdAt.localeCompare(a.createdAt);
+  }
+
+  if (sortMode === "erfasstAelteste") {
     return a.createdAt.localeCompare(b.createdAt);
   }
 
-  if (sortMode === "datum") {
+  if (sortMode === "datumNeueste") {
+    if (a.dueDate && b.dueDate) return b.dueDate.localeCompare(a.dueDate);
+    if (a.dueDate && !b.dueDate) return -1;
+    if (!a.dueDate && b.dueDate) return 1;
+    return b.createdAt.localeCompare(a.createdAt);
+  }
+
+  if (sortMode === "datumAelteste") {
     if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
     if (a.dueDate && !b.dueDate) return -1;
     if (!a.dueDate && b.dueDate) return 1;
     return a.createdAt.localeCompare(b.createdAt);
   }
 
-  if (sortMode === "alphabet") {
+  if (sortMode === "alphabetAZ") {
     return a.title.localeCompare(b.title, "de-CH", { sensitivity: "base" });
   }
 
-  if (sortMode === "kategorie") {
+  if (sortMode === "alphabetZA") {
+    return b.title.localeCompare(a.title, "de-CH", { sensitivity: "base" });
+  }
+
+  if (sortMode === "kategorieAZ") {
     const categoryCompare = a.category.localeCompare(b.category, "de-CH", {
       sensitivity: "base",
     });
@@ -292,7 +287,15 @@ function compareTasks(a: Task, b: Task, sortMode: SortMode): number {
     return a.createdAt.localeCompare(b.createdAt);
   }
 
-  return a.createdAt.localeCompare(b.createdAt);
+  if (sortMode === "kategorieZA") {
+    const categoryCompare = b.category.localeCompare(a.category, "de-CH", {
+      sensitivity: "base",
+    });
+    if (categoryCompare !== 0) return categoryCompare;
+    return b.createdAt.localeCompare(a.createdAt);
+  }
+
+  return b.createdAt.localeCompare(a.createdAt);
 }
 
 function stripHtml(html: string): string {
@@ -421,105 +424,7 @@ function EmojiPicker({ value, onSelect, buttonClassName }: EmojiPickerProps) {
   );
 }
 
-function ToolbarButton({
-  active,
-  onClick,
-  children,
-}: {
-  active?: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`rounded-lg px-2 py-1.5 transition ${
-        active ? "bg-slate-900 text-white" : "bg-white text-slate-700 hover:bg-slate-100"
-      }`}
-    >
-      {children}
-    </button>
-  );
-}
-
-function RichTextEditor({
-  value,
-  onChange,
-  placeholder,
-  dragOver,
-  setDragOver,
-  onDropFiles,
-  onPaperclipClick,
-  minHeightClassName = "min-h-[180px]",
-}: RichTextEditorProps) {
-  const editor = useEditor({
-    extensions: [
-      StarterKit.configure({
-        heading: { levels: [2, 3] },
-      }),
-      Underline,
-      Link.configure({
-        openOnClick: false,
-        autolink: true,
-        defaultProtocol: "https",
-      }),
-      TextStyle,
-      Color,
-      TextAlign.configure({
-        types: ["heading", "paragraph"],
-      }),
-    ],
-    content: value || "",
-    immediatelyRender: false,
-    onUpdate: ({ editor: nextEditor }) => {
-      onChange(nextEditor.getHTML());
-    },
-    editorProps: {
-      attributes: {
-        class:
-          "tiptap prose prose-sm max-w-none focus:outline-none min-h-[150px] px-4 py-3 text-sm text-slate-800",
-      },
-    },
-  });
-
-  useEffect(() => {
-    if (!editor) return;
-    if (editor.getHTML() !== value) {
-      editor.commands.setContent(value || "");
-    }
-  }, [editor, value]);
-
-  if (!editor) return null;
-
-  const addLink = () => {
-    const previousUrl = editor.getAttributes("link").href || "";
-    const url = window.prompt("Link eingeben", previousUrl);
-    if (url === null) return;
-    if (url === "") {
-      editor.chain().focus().extendMarkRange("link").unsetLink().run();
-      return;
-    }
-    editor.chain().focus().extendMarkRange("link").setLink({ href: url }).run();
-  };
-
-  return (
-    <div
-      onDragOver={(e) => {
-        e.preventDefault();
-        setDragOver(true);
-      }}
-      onDragLeave={() => setDragOver(false)}
-      onDrop={async (e) => {
-        e.preventDefault();
-        setDragOver(false);
-        await onDropFiles(e.dataTransfer.files);
-      }}
-      className={`relative overflow-hidden rounded-2xl border bg-white transition ${
-        dragOver ? "border-blue-400 ring-4 ring-blue-100" : "border-slate-300"
-      }`}
-    >
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
+/*
         <ToolbarButton active={editor.isActive("bold")} onClick={() => editor.chain().focus().toggleBold().run()}>
           <Bold className="h-4 w-4" />
         </ToolbarButton>
@@ -587,6 +492,7 @@ function RichTextEditor({
     </div>
   );
 }
+*/
 
 export default function PendenzenApp() {
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -609,7 +515,7 @@ export default function PendenzenApp() {
   const [dateTo, setDateTo] = useState("");
   const [dueUntil, setDueUntil] = useState("");
   const [monthFilter, setMonthFilter] = useState("");
-  const [sortMode, setSortMode] = useState<SortMode>("erfasst");
+  const [sortMode, setSortMode] = useState<SortMode>("erfasstNeueste");
 
   const [syncId, setSyncId] = useState("");
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -734,6 +640,7 @@ export default function PendenzenApp() {
 
   useEffect(() => {
     setViewMode(isMobile ? viewPrefs.mobileDefault : viewPrefs.webDefault);
+    setSortMode(isMobile ? viewPrefs.mobileSort : viewPrefs.webSort);
   }, [isMobile, viewPrefs]);
 
   useEffect(() => {
@@ -747,6 +654,14 @@ export default function PendenzenApp() {
   useEffect(() => {
     localStorage.setItem(VIEW_PREFS_KEY, JSON.stringify(viewPrefs));
   }, [viewPrefs]);
+
+  useEffect(() => {
+    setViewPrefs((prev) => {
+      const key = isMobile ? "mobileSort" : "webSort";
+      if (prev[key] === sortMode) return prev;
+      return { ...prev, [key]: sortMode };
+    });
+  }, [isMobile, sortMode]);
 
   useEffect(() => {
     if (!toast) return;
@@ -1549,10 +1464,14 @@ export default function PendenzenApp() {
                       onChange={(e) => setSortMode(e.target.value as SortMode)}
                       className="rounded-2xl border border-slate-300 bg-white py-2.5 pl-10 pr-4 text-sm outline-none"
                     >
-                      <option value="erfasst">Nach Erfassung</option>
-                      <option value="datum">Nach Datum</option>
-                      <option value="alphabet">Nach Alphabet</option>
-                      <option value="kategorie">Nach Kategorie</option>
+                      <option value="erfasstNeueste">Nach Erfassung: neueste zuerst</option>
+                      <option value="erfasstAelteste">Nach Erfassung: älteste zuerst</option>
+                      <option value="datumNeueste">Nach Datum: neuestes zuerst</option>
+                      <option value="datumAelteste">Nach Datum: ältestes zuerst</option>
+                      <option value="alphabetAZ">Nach Alphabet: A-Z</option>
+                      <option value="alphabetZA">Nach Alphabet: Z-A</option>
+                      <option value="kategorieAZ">Nach Kategorie: A-Z</option>
+                      <option value="kategorieZA">Nach Kategorie: Z-A</option>
                     </select>
                   </div>
                 </div>
@@ -1688,16 +1607,24 @@ export default function PendenzenApp() {
                                 />
                               </div>
 
-                              <RichTextEditor
-                                value={editingDescription}
-                                onChange={setEditingDescription}
-                                placeholder="Detailbeschreibung"
-                                dragOver={isEditingDescriptionDragOver}
-                                setDragOver={setIsEditingDescriptionDragOver}
-                                onDropFiles={addFilesToEdit}
-                                onPaperclipClick={() => editFileInputRef.current?.click()}
-                                minHeightClassName="min-h-[220px]"
-                              />
+                              <Suspense
+                                fallback={
+                                  <div className="min-h-[220px] rounded-2xl border border-slate-300 bg-slate-50 px-4 py-3 text-sm text-slate-500">
+                                    Editor wird geladen...
+                                  </div>
+                                }
+                              >
+                                <RichTextEditor
+                                  value={editingDescription}
+                                  onChange={setEditingDescription}
+                                  placeholder="Detailbeschreibung"
+                                  dragOver={isEditingDescriptionDragOver}
+                                  setDragOver={setIsEditingDescriptionDragOver}
+                                  onDropFiles={addFilesToEdit}
+                                  onPaperclipClick={() => editFileInputRef.current?.click()}
+                                  minHeightClassName="min-h-[220px]"
+                                />
+                              </Suspense>
 
                               <input
                                 ref={editFileInputRef}
