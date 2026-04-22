@@ -21,9 +21,9 @@ import {
   CloudOff,
   FileText,
   Paperclip,
-  PanelLeftOpen,
   Plus,
   Search,
+  Settings2,
   Square,
   Trash2,
   TriangleAlert,
@@ -238,7 +238,7 @@ function normalizeTasks(tasks: Partial<Task>[] | null | undefined): Task[] {
   return (tasks || []).map((task) => ({
     id: task.id || createId(),
     title: task.title || "",
-    category: task.category || "Allgemein",
+    category: task.category ?? "",
     dueDate: task.dueDate ?? task.due_date ?? "",
     status: (task.status as TaskStatus) || "offen",
     createdAt: task.createdAt ?? task.created_at ?? new Date().toISOString(),
@@ -305,6 +305,29 @@ function stripHtml(html: string): string {
   return div.textContent || div.innerText || "";
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function formatDescriptionHtml(value: string): string {
+  if (!value) return "";
+
+  const trimmed = value.trim();
+  const looksLikeHtml = /<\/?[a-z][\s\S]*>/i.test(trimmed);
+  if (looksLikeHtml) return value;
+
+  return escapeHtml(value)
+    .split(/\r?\n\r?\n/)
+    .map((paragraph) => paragraph.replace(/\r?\n/g, "<br />"))
+    .map((paragraph) => `<p>${paragraph}</p>`)
+    .join("");
+}
+
 function SyncIndicator({ syncStatus, syncMessage, isCloudEnabled }: SyncIndicatorProps) {
   if (syncStatus === "ok") {
     return (
@@ -362,7 +385,21 @@ function EmojiPicker({ value, onSelect, buttonClassName }: EmojiPickerProps) {
     function updatePosition() {
       if (!buttonRef.current) return;
       const rect = buttonRef.current.getBoundingClientRect();
-      setPosition({ top: rect.bottom + 8, left: rect.left });
+      const panelWidth = 280;
+      const panelHeight = 252;
+      const viewportPadding = 12;
+      const preferredTop = rect.bottom + 8;
+      const fallbackTop = rect.top - panelHeight - 8;
+      const maxLeft = window.innerWidth - panelWidth - viewportPadding;
+      const maxTop = window.innerHeight - panelHeight - viewportPadding;
+
+      setPosition({
+        top:
+          preferredTop <= maxTop
+            ? preferredTop
+            : Math.max(viewportPadding, fallbackTop),
+        left: Math.min(Math.max(viewportPadding, rect.left), Math.max(viewportPadding, maxLeft)),
+      });
     }
 
     if (open) {
@@ -497,11 +534,12 @@ function EmojiPicker({ value, onSelect, buttonClassName }: EmojiPickerProps) {
 export default function PendenzenApp() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [title, setTitle] = useState("");
-  const [category, setCategory] = useState("Allgemein");
+  const [category, setCategory] = useState("");
   const [categories, setCategories] = useState<CategoryItem[]>(DEFAULT_CATEGORIES);
   const [newCategory, setNewCategory] = useState("");
   const [newCategoryEmoji, setNewCategoryEmoji] = useState("");
   const [dueDate, setDueDate] = useState("");
+  const [isDueDateEnabled, setIsDueDateEnabled] = useState(false);
   const [description, setDescription] = useState("");
   const [newAttachments, setNewAttachments] = useState<FileAttachment[]>([]);
   const [isImportantNew, setIsImportantNew] = useState(false);
@@ -528,6 +566,7 @@ export default function PendenzenApp() {
   const [editingTitle, setEditingTitle] = useState("");
   const [editingCategory, setEditingCategory] = useState("Allgemein");
   const [editingDueDate, setEditingDueDate] = useState("");
+  const [isEditingDueDateEnabled, setIsEditingDueDateEnabled] = useState(false);
   const [editingDescription, setEditingDescription] = useState("");
   const [editingAttachments, setEditingAttachments] = useState<FileAttachment[]>([]);
   const [editingImportant, setEditingImportant] = useState(false);
@@ -543,6 +582,7 @@ export default function PendenzenApp() {
   const editFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const sortedCategories = useMemo(() => getSortedCategories(categories), [categories]);
+  const syncDotClassName = syncStatus === "ok" ? "bg-green-500" : "bg-red-500";
 
   async function filesToAttachments(fileList: FileList | File[]): Promise<FileAttachment[]> {
     const files = Array.from(fileList).slice(0, MAX_FILES_PER_TASK);
@@ -610,7 +650,6 @@ export default function PendenzenApp() {
         if (Array.isArray(parsed) && parsed.length > 0) {
           setCategories(parsed);
           const firstSorted = getSortedCategories(parsed)[0];
-          setCategory(firstSorted?.name || "Allgemein");
           setEditingCategory(firstSorted?.name || "Allgemein");
         }
       } catch {
@@ -870,7 +909,9 @@ export default function PendenzenApp() {
     }
 
     setTitle("");
+    setCategory("");
     setDueDate("");
+    setIsDueDateEnabled(false);
     setDescription("");
     setNewAttachments([]);
     setIsImportantNew(false);
@@ -928,6 +969,7 @@ export default function PendenzenApp() {
     setEditingTitle(task.title);
     setEditingCategory(task.category);
     setEditingDueDate(task.dueDate);
+    setIsEditingDueDateEnabled(Boolean(task.dueDate));
     setEditingDescription(task.description);
     setEditingAttachments(task.attachments || []);
     setEditingImportant(task.isImportant);
@@ -939,6 +981,7 @@ export default function PendenzenApp() {
     setEditingTitle("");
     setEditingCategory(sortedCategories[0]?.name || "Allgemein");
     setEditingDueDate("");
+    setIsEditingDueDateEnabled(false);
     setEditingDescription("");
     setEditingAttachments([]);
     setEditingImportant(false);
@@ -959,7 +1002,6 @@ export default function PendenzenApp() {
 
     setCategories((prev) => [...prev, categoryItem]);
     await saveCategoryToCloud(categoryItem);
-    setCategory(cleanCategory);
     setNewCategory("");
     setNewCategoryEmoji("");
   }
@@ -1084,8 +1126,10 @@ export default function PendenzenApp() {
   return (
     <main className="min-h-screen bg-gradient-to-b from-slate-100 via-slate-50 to-white text-slate-900">
       {toast ? (
-        <div className="fixed right-4 top-4 z-[90] rounded-2xl bg-slate-900 px-4 py-3 text-sm font-medium text-white shadow-xl">
-          {toast}
+        <div className="pointer-events-none fixed inset-0 z-[90] flex items-center justify-center px-6">
+          <div className="rounded-[1.75rem] bg-slate-900/95 px-6 py-5 text-center text-base font-semibold text-white shadow-2xl ring-1 ring-white/10 backdrop-blur sm:px-8 sm:py-6 sm:text-lg">
+            {toast}
+          </div>
         </div>
       ) : null}
 
@@ -1218,15 +1262,61 @@ export default function PendenzenApp() {
         </div>
       ) : null}
 
-      <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-10">
-        <div className="grid gap-6 lg:grid-cols-[330px_minmax(0,1fr)]">
-          <section className="rounded-[2rem] bg-white/95 p-6 shadow-lg shadow-slate-200/60 ring-1 ring-slate-200">
-            <div className="mb-6">
-              <img src="/logo.png" alt="uTodo Logo" className="h-auto w-[220px] max-w-full" />
-              <p className="mt-3 text-sm font-medium tracking-wide text-slate-600">Organisiert. Überall. Sofort.</p>
+      <div className="mx-auto max-w-7xl px-3 py-4 sm:px-6 sm:py-8 lg:px-10">
+        <div className="grid gap-4 lg:grid-cols-[330px_minmax(0,1fr)] lg:gap-6">
+          <section className="rounded-[1.6rem] bg-white/95 p-4 shadow-lg shadow-slate-200/60 ring-1 ring-slate-200 sm:rounded-[2rem] sm:p-6">
+            <div className="mb-6 md:hidden">
+              <div className="flex items-center gap-2.5">
+                <img src="/logo.png" alt="uTodo Logo" className="h-auto w-[115px] shrink-0" />
+                <div className="relative min-w-0 flex-1">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Suchen"
+                    className="w-full rounded-2xl border border-slate-300 bg-white py-2.5 pl-10 pr-12 text-[15px] outline-none"
+                  />
+                  {search ? (
+                    <button
+                      type="button"
+                      onClick={() => setSearch("")}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  ) : null}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsSettingsOpen(true)}
+                  className="relative shrink-0 rounded-2xl border border-slate-200 bg-white p-2.5 text-slate-700 shadow-sm transition hover:bg-slate-100"
+                  aria-label="Einstellungen"
+                >
+                  <Settings2 className="h-5 w-5" />
+                  <span className={`absolute right-2 top-2 h-2.5 w-2.5 rounded-full ring-2 ring-white ${syncDotClassName}`} />
+                </button>
+              </div>
             </div>
 
-            <div className="mb-6 rounded-3xl border border-slate-200 bg-slate-50/90 p-5 shadow-sm">
+            <div className="mb-6 hidden md:block">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+              <img src="/logo.png" alt="uTodo Logo" className="h-auto w-[220px] max-w-full" />
+              <p className="ml-3 mt-1 text-sm font-semibold tracking-normal text-slate-600">Organisiert. Überall. Sofort.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsSettingsOpen(true)}
+                  className="relative hidden rounded-2xl border border-slate-200 bg-white p-3 text-slate-700 shadow-sm transition hover:bg-slate-100"
+                  aria-label="Einstellungen"
+                >
+                  <Settings2 className="h-5 w-5" />
+                  <span className={`absolute right-2 top-2 h-2.5 w-2.5 rounded-full ring-2 ring-white ${syncDotClassName}`} />
+                </button>
+              </div>
+            </div>
+
+            <div className="mb-6 hidden rounded-3xl border border-slate-200 bg-slate-50/90 p-5 shadow-sm">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="text-sm font-semibold">Status</div>
@@ -1239,7 +1329,7 @@ export default function PendenzenApp() {
                   onClick={() => setIsSettingsOpen(true)}
                   className="rounded-2xl border border-slate-200 bg-white p-3 text-slate-700 shadow-sm transition hover:bg-slate-100"
                 >
-                  <PanelLeftOpen className="h-5 w-5" />
+                  <Settings2 className="h-5 w-5" />
                 </button>
               </div>
             </div>
@@ -1249,15 +1339,18 @@ export default function PendenzenApp() {
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Neue Pendenz"
-                className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-base outline-none"
+                className="w-full rounded-2xl border-2 border-gray-500 bg-white px-4 py-2.5 text-[15px] outline-none sm:py-3 sm:text-base"
               />
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-3">
                 <select
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
-                  className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-base outline-none"
+                  className={`w-full rounded-2xl border border-slate-300 bg-white px-4 py-2.5 text-[15px] outline-none sm:py-3 sm:text-base ${
+                    category ? "text-slate-900" : "text-slate-400"
+                  }`}
                 >
+                  <option value="">Kategorie</option>
                   {sortedCategories.map((entry) => (
                     <option key={entry.name} value={entry.name}>
                       {entry.emoji ? `${entry.emoji} ${entry.name}` : entry.name}
@@ -1265,12 +1358,34 @@ export default function PendenzenApp() {
                   ))}
                 </select>
 
-                <input
-                  type="date"
-                  value={dueDate}
-                  onChange={(e) => setDueDate(e.target.value)}
-                  className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-base outline-none"
-                />
+                {isDueDateEnabled ? (
+                  <div className="flex gap-2">
+                    <input
+                      type="date"
+                      value={dueDate}
+                      onChange={(e) => setDueDate(e.target.value)}
+                      className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-2.5 text-[15px] outline-none sm:py-3 sm:text-base"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDueDate("");
+                        setIsDueDateEnabled(false);
+                      }}
+                      className="shrink-0 rounded-2xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 sm:py-3"
+                    >
+                      Kein Datum
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setIsDueDateEnabled(true)}
+                    className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-2.5 text-left text-[15px] text-slate-400 outline-none transition hover:bg-slate-50 sm:py-3 sm:text-base"
+                  >
+                    Zu erledigen bis...
+                  </button>
+                )}
               </div>
 
 <div>
@@ -1328,7 +1443,7 @@ export default function PendenzenApp() {
     }}
   />
 
-  <div className="mt-1 flex items-center justify-between gap-3">
+  <div className="mt-1 flex flex-col gap-1.5 text-left sm:flex-row sm:items-center sm:justify-between sm:gap-3">
     <p className="text-xs text-slate-500">{description.length}/5000</p>
     <p className="text-xs text-slate-500">
       Dateien per Drag & Drop ins Textfeld oder via Büroklammer
@@ -1370,7 +1485,7 @@ export default function PendenzenApp() {
                 </div>
               ) : null}
 
-              <label className="inline-flex items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+              <label className="flex w-full items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-700 sm:py-3">
                 <input
                   type="checkbox"
                   checked={isImportantNew}
@@ -1382,7 +1497,9 @@ export default function PendenzenApp() {
 
               <button
                 type="submit"
-                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 px-4 py-3 text-base font-medium text-white"
+                className={`flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-[15px] font-medium text-white transition sm:py-3 sm:text-base ${
+                  title.trim() ? "bg-slate-900" : "bg-slate-300"
+                }`}
               >
                 <Plus className="h-5 w-5" />
                 Pendenz hinzufügen
@@ -1390,25 +1507,36 @@ export default function PendenzenApp() {
             </form>
           </section>
 
-          <section className="rounded-[2rem] bg-white/95 p-6 shadow-lg shadow-slate-200/60 ring-1 ring-slate-200">
-            <div className="border-b border-slate-100 pb-4">
-              <div className="relative w-full">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Suchen"
-                  className="w-full rounded-2xl border border-slate-300 bg-white py-3 pl-10 pr-12 text-base outline-none"
-                />
-                {search ? (
-                  <button
-                    type="button"
-                    onClick={() => setSearch("")}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                ) : null}
+          <section className="rounded-[1.6rem] bg-white/95 p-4 shadow-lg shadow-slate-200/60 ring-1 ring-slate-200 sm:rounded-[2rem] sm:p-6">
+            <div className="hidden border-b border-slate-100 pb-4 md:block">
+              <div className="flex items-center gap-3">
+                <div className="relative min-w-0 flex-1">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Suchen"
+                    className="w-full rounded-2xl border border-slate-300 bg-white py-3 pl-10 pr-12 text-base outline-none"
+                  />
+                  {search ? (
+                    <button
+                      type="button"
+                      onClick={() => setSearch("")}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  ) : null}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsSettingsOpen(true)}
+                  className="relative shrink-0 rounded-2xl border border-slate-200 bg-white p-3 text-slate-700 shadow-sm transition hover:bg-slate-100"
+                  aria-label="Einstellungen"
+                >
+                  <Settings2 className="h-5 w-5" />
+                  <span className={`absolute right-2 top-2 h-2.5 w-2.5 rounded-full ring-2 ring-white ${syncDotClassName}`} />
+                </button>
               </div>
 
               <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
@@ -1457,7 +1585,7 @@ export default function PendenzenApp() {
                     </button>
                   </div>
 
-                  <div className="relative">
+                  <div className="relative hidden">
                     <ArrowUpDown className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                     <select
                       value={sortMode}
@@ -1477,7 +1605,7 @@ export default function PendenzenApp() {
                 </div>
               </div>
 
-              <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_1.2fr]">
+              <div className="mt-4 grid gap-3 xl:grid-cols-3">
                 <select
                   value={categoryFilter}
                   onChange={(e) => setCategoryFilter(e.target.value)}
@@ -1491,7 +1619,7 @@ export default function PendenzenApp() {
                   ))}
                 </select>
 
-                <div className="grid gap-2">
+                <div className="grid gap-2 xl:col-span-2 xl:grid-cols-2">
                   <select
                     value={dateFilterMode}
                     onChange={(e) => setDateFilterMode(e.target.value as DateFilterMode)}
@@ -1503,8 +1631,26 @@ export default function PendenzenApp() {
                     <option value="until">Zu erledigen bis</option>
                   </select>
 
+                  <div className="relative">
+                    <ArrowUpDown className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <select
+                      value={sortMode}
+                      onChange={(e) => setSortMode(e.target.value as SortMode)}
+                      className="w-full rounded-2xl border border-slate-300 bg-white py-3 pl-10 pr-4 text-base outline-none"
+                    >
+                      <option value="erfasstNeueste">Nach Erfassung: neueste zuerst</option>
+                      <option value="erfasstAelteste">Nach Erfassung: Ã¤lteste zuerst</option>
+                      <option value="datumNeueste">Nach Datum: neuestes zuerst</option>
+                      <option value="datumAelteste">Nach Datum: Ã¤ltestes zuerst</option>
+                      <option value="alphabetAZ">Nach Alphabet: A-Z</option>
+                      <option value="alphabetZA">Nach Alphabet: Z-A</option>
+                      <option value="kategorieAZ">Nach Kategorie: A-Z</option>
+                      <option value="kategorieZA">Nach Kategorie: Z-A</option>
+                    </select>
+                  </div>
+
                   {dateFilterMode === "range" ? (
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-2 gap-2 xl:col-span-3">
                       <input
                         type="date"
                         value={dateFrom}
@@ -1525,7 +1671,7 @@ export default function PendenzenApp() {
                       type="month"
                       value={monthFilter}
                       onChange={(e) => setMonthFilter(e.target.value)}
-                      className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-base outline-none"
+                      className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-base outline-none xl:col-span-3"
                     />
                   ) : null}
 
@@ -1534,7 +1680,7 @@ export default function PendenzenApp() {
                       type="date"
                       value={dueUntil}
                       onChange={(e) => setDueUntil(e.target.value)}
-                      className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-base outline-none"
+                      className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-base outline-none xl:col-span-3"
                     />
                   ) : null}
                 </div>
@@ -1543,7 +1689,7 @@ export default function PendenzenApp() {
 
             <div className="mt-4 space-y-3">
               {filteredTasks.length === 0 ? (
-                <div className="rounded-[1.6rem] border border-dashed border-slate-300 bg-slate-50/70 p-10 text-center text-slate-500">
+                <div className="rounded-[1.4rem] border border-dashed border-slate-300 bg-slate-50/70 p-7 text-center text-slate-500 sm:rounded-[1.6rem] sm:p-10">
                   Noch keine passenden Pendenzen vorhanden.
                 </div>
               ) : (
@@ -1557,13 +1703,13 @@ export default function PendenzenApp() {
                   return (
                     <article
                       key={task.id}
-                      className="rounded-[1.6rem] border border-slate-200 bg-white p-4 shadow-sm"
+                      className="rounded-[1.4rem] border border-slate-200 bg-white p-3.5 shadow-sm sm:rounded-[1.6rem] sm:p-4"
                     >
                       <div className="flex items-start gap-2">
                         <button
                           type="button"
                           onClick={() => void cycleTaskStatus(task.id)}
-                          className="mt-[1px] rounded-lg p-0.5 text-slate-700 transition hover:bg-slate-100"
+                          className="-mt-[2px] rounded-lg p-0.5 text-slate-700 transition hover:bg-slate-100"
                           title="Offen → In Bearbeitung → Abgeschlossen"
                         >
                           {task.status === "offen" ? (
@@ -1599,12 +1745,34 @@ export default function PendenzenApp() {
                                     </option>
                                   ))}
                                 </select>
-                                <input
-                                  type="date"
-                                  value={editingDueDate}
-                                  onChange={(e) => setEditingDueDate(e.target.value)}
-                                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base outline-none"
-                                />
+                                {isEditingDueDateEnabled ? (
+                                  <div className="flex gap-2">
+                                    <input
+                                      type="date"
+                                      value={editingDueDate}
+                                      onChange={(e) => setEditingDueDate(e.target.value)}
+                                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base outline-none"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingDueDate("");
+                                        setIsEditingDueDateEnabled(false);
+                                      }}
+                                      className="shrink-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+                                    >
+                                      Kein Datum
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setIsEditingDueDateEnabled(true)}
+                                    className="w-full rounded-xl border border-dashed border-slate-300 bg-white px-3 py-2 text-left text-base text-slate-500 outline-none transition hover:bg-slate-50"
+                                  >
+                                    Datum hinzufügen
+                                  </button>
+                                )}
                               </div>
 
                               <Suspense
@@ -1698,7 +1866,7 @@ export default function PendenzenApp() {
                             </div>
                           ) : (
                             <div className="flex items-start justify-between gap-3">
-                              <div className="min-w-0 flex flex-1 items-start gap-1.5">
+                                <div className="min-w-0 flex flex-1 items-start gap-1">
                                 {task.isImportant ? (
                                   <button
                                     type="button"
@@ -1731,12 +1899,15 @@ export default function PendenzenApp() {
                                     {hasDescription ? <FileText className="h-4 w-4 shrink-0 text-slate-400" /> : null}
                                     {hasAttachments ? <Paperclip className="h-4 w-4 shrink-0 text-slate-400" /> : null}
                                     {task.dueDate ? (
-                                      <span className="inline-flex items-center gap-1 text-xs text-slate-500">
+                                      <span
+                                        className={`inline-flex items-center gap-1 text-xs ${
+                                          overdue ? "text-red-600" : "text-slate-500"
+                                        }`}
+                                      >
                                         <CalendarDays className="h-3.5 w-3.5" />
                                         {formatDate(task.dueDate)}
                                       </span>
                                     ) : null}
-                                    {overdue ? <OverdueIndicator /> : null}
                                   </div>
                                 </div>
                               </div>
@@ -1754,21 +1925,23 @@ export default function PendenzenApp() {
                           )}
 
                           {(viewMode === "erweitert" || expanded) && editingId !== task.id ? (
-                            <div className="mt-3 space-y-3">
-                              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                                <div className="mt-2 flex flex-wrap gap-2 text-xs">
-                                  <span className="rounded-full bg-slate-100 px-3 py-1 text-slate-600">
-                                    {categoryEmoji ? `${categoryEmoji} ${task.category}` : task.category}
-                                  </span>
-                                  <span className="rounded-full bg-slate-100 px-3 py-1 text-slate-600">
-                                    {getStatusLabel(task.status)}
-                                  </span>
-                                </div>
+                                  <div className="-ml-7 mt-3 space-y-3 sm:ml-0">
+                               <div className="flex items-start justify-between gap-3">
+                                 <div className="mt-2 flex flex-wrap gap-2 text-xs">
+                                   {task.category ? (
+                                     <span className="rounded-full bg-slate-100 px-3 py-1 text-slate-600">
+                                       {categoryEmoji ? `${categoryEmoji} ${task.category}` : task.category}
+                                     </span>
+                                   ) : null}
+                                   <span className="rounded-full bg-slate-100 px-3 py-1 text-slate-600">
+                                     {getStatusLabel(task.status)}
+                                   </span>
+                                 </div>
 
-                                <div className="flex items-center gap-1 self-start">
-                                  <button
-                                    type="button"
-                                    onClick={() => startEditing(task)}
+                                 <div className="mt-1 flex items-center gap-1 self-start">
+                                   <button
+                                     type="button"
+                                     onClick={() => startEditing(task)}
                                     className="rounded-full border border-transparent px-3 py-2 text-xs font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
                                   >
                                     Bearbeiten
@@ -1797,7 +1970,7 @@ export default function PendenzenApp() {
                                           }
                                         : undefined
                                     }
-                                    dangerouslySetInnerHTML={{ __html: task.description }}
+                                    dangerouslySetInnerHTML={{ __html: formatDescriptionHtml(task.description) }}
                                   />
                                 </div>
                               ) : null}
